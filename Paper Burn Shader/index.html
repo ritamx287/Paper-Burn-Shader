@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Three.js Paper Burn Shader</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #0a0a0a; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+        #controls {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(0, 0, 0, 0.7);
+            padding: 15px 25px;
+            border-radius: 40px;
+            color: white;
+            display: flex;
+            align-items: center;
+            gap: 20px;
+            backdrop-filter: blur(10px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            z-index: 10;
+        }
+        input[type=range] { cursor: pointer; }
+        .label { font-size: 12px; text-transform: uppercase; letter-spacing: 1px; opacity: 0.8; }
+        canvas { display: block; }
+    </style>
+</head>
+<body>
+
+    <div id="controls">
+        <div class="label">Burn Progress</div>
+        <input type="range" id="burnSlider" min="0" max="1" step="0.01" value="0.3">
+        <button id="resetBtn" style="background: none; border: 1px solid #555; color: white; padding: 5px 15px; border-radius: 5px; cursor: pointer;">Reset</button>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <script id="vertexShader" type="x-shader/x-vertex">
+        varying vec2 vUv;
+        varying vec3 vPosition;
+
+        void main() {
+            vUv = uv;
+            vPosition = position;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+    </script>
+
+    <script id="fragmentShader" type="x-shader/x-fragment">
+        uniform float uTime;
+        uniform float uBurnProgress;
+        varying vec2 vUv;
+
+        // Simplex 2D noise
+        vec3 permute(vec3 x) { return mod(((x*34.0)+1.0)*x, 289.0); }
+        float snoise(vec2 v){
+          const vec4 C = vec4(0.211324865405187, 0.366025403784439,
+                   -0.577350269189626, 0.024390243902439);
+          vec2 i  = floor(v + dot(v, C.yy) );
+          vec2 x0 = v -   i + dot(i, C.xx);
+          vec2 i1;
+          i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+          vec4 x12 = x0.xyxy + C.xxzz;
+          x12.xy -= i1;
+          i = mod(i, 289.0);
+          vec3 p = permute( permute( i.y + vec3(0.0, i1.y, 1.0 ))
+          + i.x + vec3(0.0, i1.x, 1.0 ));
+          vec3 m = max(0.5 - vec3(dot(x0,x0), dot(x12.xy,x12.xy),
+            dot(x12.zw,x12.zw)), 0.0);
+          m = m*m ;
+          m = m*m ;
+          vec3 x = 2.0 * fract(p * C.www) - 1.0;
+          vec3 h = abs(x) - 0.5;
+          vec3 ox = floor(x + 0.5);
+          vec3 a0 = x - ox;
+          m *= 1.79284291400159 - 0.85373472095314 * ( a0*a0 + h*h );
+          vec3 g;
+          g.x  = a0.x  * x0.x  + h.x  * x0.y;
+          g.yz = a0.yz * x12.xz + h.yz * x12.yw;
+          return 130.0 * dot(m, g);
+        }
+
+        void main() {
+            // Create organic burning pattern using noise
+            float noise = snoise(vUv * 4.0) * 0.15;
+            noise += snoise(vUv * 8.0) * 0.05;
+
+            // Adjust progression: edges burn last (circular mask)
+            float dist = distance(vUv, vec2(0.5));
+            float burnValue = vUv.y + noise; // Burning top-to-bottom
+
+            // Threshold logic
+            float mask = burnValue - (uBurnProgress * 1.5 - 0.25);
+
+            // Discard pixels that are "eaten"
+            if (mask < 0.0) discard;
+
+            // Paper base color (Antique white)
+            vec3 paperColor = vec3(0.95, 0.92, 0.88);
+
+            // Edge effects
+            float edgeWidth = 0.08;
+            float emberWidth = 0.02;
+
+            vec3 finalColor = paperColor;
+
+            if (mask < edgeWidth) {
+                // Charred black edge
+                float charFactor = smoothstep(0.0, edgeWidth, mask);
+                finalColor = mix(vec3(0.05, 0.02, 0.0), paperColor, charFactor);
+
+                // Glowing ember at the very edge
+                if (mask < emberWidth) {
+                    float emberFactor = smoothstep(0.0, emberWidth, mask);
+                    vec3 emberColor = vec4(1.2, 0.4, 0.0, 1.0).rgb; // Overbright for bloom effect
+                    // Flicker the ember
+                    float flicker = 0.8 + 0.4 * sin(uTime * 15.0 + vUv.x * 100.0);
+                    finalColor = mix(emberColor * flicker, finalColor, emberFactor);
+                }
+            }
+
+            gl_FragColor = vec4(finalColor, 1.0);
+        }
+    </script>
+
+    <script>
+        let scene, camera, renderer, paper, ashParticles;
+        const burnSlider = document.getElementById('burnSlider');
+        const resetBtn = document.getElementById('resetBtn');
+
+        function init() {
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.z = 2;
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(window.devicePixelRatio);
+            document.body.appendChild(renderer.domElement);
+
+            // Paper Geometry
+            const geometry = new THREE.PlaneGeometry(1.2, 1.6, 32, 32);
+            const material = new THREE.ShaderMaterial({
+                uniforms: {
+                    uTime: { value: 0 },
+                    uBurnProgress: { value: 0.3 }
+                },
+                vertexShader: document.getElementById('vertexShader').textContent,
+                fragmentShader: document.getElementById('fragmentShader').textContent,
+                side: THREE.DoubleSide,
+                transparent: true
+            });
+
+            paper = new THREE.Mesh(geometry, material);
+            scene.add(paper);
+
+            // Ash Particles
+            createAsh();
+
+            window.addEventListener('resize', onWindowResize, false);
+
+            resetBtn.onclick = () => { burnSlider.value = 0; };
+
+            animate();
+        }
+
+        function createAsh() {
+            const count = 300;
+            const geo = new THREE.BufferGeometry();
+            const positions = new Float32Array(count * 3);
+            const velocities = new Float32Array(count * 3);
+            const sizes = new Float32Array(count);
+
+            for(let i = 0; i < count; i++) {
+                positions[i*3] = (Math.random() - 0.5) * 1.5;
+                positions[i*3+1] = (Math.random() - 0.5) * 2;
+                positions[i*3+2] = (Math.random() - 0.5) * 0.2;
+
+                velocities[i*3] = (Math.random() - 0.5) * 0.01; // x
+                velocities[i*3+1] = 0.005 + Math.random() * 0.01; // y (rising)
+                velocities[i*3+2] = (Math.random() - 0.5) * 0.01; // z
+
+                sizes[i] = Math.random() * 3.0;
+            }
+
+            geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geo.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+
+            const mat = new THREE.PointsMaterial({
+                color: 0x333333,
+                size: 0.015,
+                transparent: true,
+                opacity: 0.8
+            });
+
+            ashParticles = new THREE.Points(geo, mat);
+            ashParticles.userData.velocities = velocities;
+            scene.add(ashParticles);
+        }
+
+        function updateAsh() {
+            const positions = ashParticles.geometry.attributes.position.array;
+            const vels = ashParticles.userData.velocities;
+            const progress = parseFloat(burnSlider.value);
+
+            for(let i = 0; i < positions.length / 3; i++) {
+                // Only "activate" particles near the burn line
+                // Simply move all up and cycle
+                positions[i*3] += vels[i*3] + Math.sin(Date.now() * 0.001 + i) * 0.002;
+                positions[i*3+1] += vels[i*3+1];
+                positions[i*3+2] += vels[i*3+2];
+
+                // Reset particle
+                if(positions[i*3+1] > 1.5) {
+                    positions[i*3+1] = -1.0 + (progress * 2.0) - 0.5;
+                    positions[i*3] = (Math.random() - 0.5) * 1.2;
+                }
+            }
+            ashParticles.geometry.attributes.position.needsUpdate = true;
+            // Hide/show ash based on progress
+            ashParticles.material.opacity = progress > 0.05 ? 0.6 : 0;
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const time = performance.now() * 0.001;
+            paper.material.uniforms.uTime.value = time;
+            paper.material.uniforms.uBurnProgress.value = parseFloat(burnSlider.value);
+
+            // Subtle paper float
+            paper.rotation.y = Math.sin(time * 0.5) * 0.1;
+            paper.rotation.x = Math.cos(time * 0.3) * 0.05;
+
+            updateAsh();
+
+            renderer.render(scene, camera);
+        }
+
+        window.onload = init;
+    </script>
+</body>
+</html>
